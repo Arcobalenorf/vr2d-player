@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>SBS 球面播放器</title>
+  <style>
+      body { margin:0; overflow:hidden; background:black; }
+      #controls {
+        position:fixed; bottom:0; left:0; right:0; z-index:10;
+        display:flex; align-items:center; gap:10px;
+        padding:8px 16px; background:rgba(0,0,0,0.6);
+        opacity:0; transition:opacity 0.3s;
+        user-select:none;
+      }
+      #controls:hover, #controls.show { opacity:1; }
+      #playBtn {
+        background:none; border:none; color:white; font-size:20px;
+        cursor:pointer; padding:0; width:28px; text-align:center;
+      }
+      #timeLabel { color:#ccc; font:12px/1 monospace; white-space:nowrap; }
+      #progressBar {
+        flex:1; height:4px; background:rgba(255,255,255,0.2);
+        border-radius:2px; cursor:pointer; position:relative;
+      }
+      #progressBar:hover { height:8px; }
+      #progressFilled {
+        height:100%; width:0%; background:#fff; border-radius:2px;
+        pointer-events:none;
+      }
+      #progressBuffer {
+        position:absolute; top:0; left:0; height:100%; width:0%;
+        background:rgba(255,255,255,0.15); border-radius:2px;
+        pointer-events:none;
+      }
+      #muteBtn {
+        background:none; border:none; color:white; font-size:16px;
+        cursor:pointer; padding:0;
+      }
+      #fovTip {
+        position:fixed; top:16px; left:16px; z-index:10;
+        color:white; font:14px/1 monospace;
+        background:rgba(0,0,0,0.5); padding:4px 10px; border-radius:4px;
+        opacity:0; transition:opacity 0.3s;
+        pointer-events:none;
+      }
+      #fovTip.show { opacity:1; }
+      #dropZone {
+        position:fixed; top:0; left:0; right:0; bottom:0; z-index:100;
+        display:flex; flex-direction:column; align-items:center; justify-content:center;
+        background:#111; color:#aaa; font-family:system-ui,sans-serif;
+        cursor:pointer;
+      }
+      #dropZone.drag-over { background:#1a1a2e; }
+      #dropZone .icon { font-size:64px; margin-bottom:16px; opacity:0.6; }
+      #dropZone .title { font-size:20px; color:#ddd; margin-bottom:8px; }
+      #dropZone .hint { font-size:14px; color:#666; }
+      #dropZone.hidden { display:none; }
+      #dropOverlay {
+        position:fixed; top:0; left:0; right:0; bottom:0; z-index:99;
+        background:rgba(30,30,60,0.85); display:none;
+        align-items:center; justify-content:center;
+        color:#fff; font:20px system-ui,sans-serif;
+        pointer-events:none;
+      }
+      #dropOverlay.show { display:flex; }
+  </style>
+</head>
+<body>
+
+<div id="dropZone">
+  <div class="icon">&#128253;</div>
+  <div class="title">拖放视频文件到此处</div>
+  <div class="hint">或点击此处选择文件</div>
+  <input type="file" id="fileInput" accept="video/*" style="display:none">
+</div>
+
+<div id="dropOverlay">释放以加载视频</div>
+
+<div id="fovTip"></div>
+
+<div id="controls">
+  <button id="playBtn">⏸</button>
+  <span id="timeLabel">0:00 / 0:00</span>
+  <div id="progressBar">
+    <div id="progressBuffer"></div>
+    <div id="progressFilled"></div>
+  </div>
+  <button id="muteBtn">🔇</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+
+<script>
+
+  let scene = new THREE.Scene();
+  let camera = new THREE.PerspectiveCamera(
+    75,
+    window.innerWidth/window.innerHeight,
+    0.1,
+    1000
+  );
+  camera.position.set(0, 0, 0.1);
+
+  let renderer = new THREE.WebGLRenderer({ antialias:true });
+  renderer.setPixelRatio(window.devicePixelRatio);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  document.body.appendChild(renderer.domElement);
+
+  // ===== 加载视频 =====
+  let video = document.createElement("video");
+  video.loop = true;
+  video.muted = true;
+
+  let texture = new THREE.VideoTexture(video);
+  texture.colorSpace = THREE.SRGBColorSpace;
+
+  // ===== 创建球体 =====
+  let geometry = new THREE.SphereGeometry(500, 60, 40);
+  geometry.scale(-1, 1, 1);   // 反转，进入球体内部
+
+  let material = new THREE.MeshBasicMaterial({
+    map: texture
+  });
+
+  let sphere = new THREE.Mesh(geometry, material);
+  scene.add(sphere);
+
+  // ===== 拖放 / 点击选择视频 =====
+  let dropZone = document.getElementById("dropZone");
+  let dropOverlay = document.getElementById("dropOverlay");
+  let fileInput = document.getElementById("fileInput");
+  let videoLoaded = false;
+  let currentObjectURL = null;
+
+  function loadVideo(file) {
+    if (currentObjectURL) URL.revokeObjectURL(currentObjectURL);
+    currentObjectURL = URL.createObjectURL(file);
+    video.src = currentObjectURL;
+    video.play();
+    dropZone.classList.add("hidden");
+    dropOverlay.classList.remove("show");
+    videoLoaded = true;
+  }
+
+  // 点击选择
+  dropZone.addEventListener("click", function(){ fileInput.click(); });
+  fileInput.addEventListener("change", function(){
+    if (fileInput.files.length > 0) loadVideo(fileInput.files[0]);
+  });
+
+  // 拖放到欢迎区
+  dropZone.addEventListener("dragover", function(e){
+    e.preventDefault(); dropZone.classList.add("drag-over");
+  });
+  dropZone.addEventListener("dragleave", function(){
+    dropZone.classList.remove("drag-over");
+  });
+  dropZone.addEventListener("drop", function(e){
+    e.preventDefault(); dropZone.classList.remove("drag-over");
+    if (e.dataTransfer.files.length > 0) loadVideo(e.dataTransfer.files[0]);
+  });
+
+  // 播放中拖入新视频（全局拖放）
+  document.addEventListener("dragover", function(e){
+    e.preventDefault();
+    if (videoLoaded) dropOverlay.classList.add("show");
+  });
+  document.addEventListener("dragleave", function(e){
+    if (e.relatedTarget === null) dropOverlay.classList.remove("show");
+  });
+  document.addEventListener("drop", function(e){
+    e.preventDefault(); dropOverlay.classList.remove("show");
+    if (e.dataTransfer.files.length > 0) loadVideo(e.dataTransfer.files[0]);
+  });
+
+  // ===== 鼠标控制 =====
+  let isUserInteracting = false;
+  let freeLook = false;        // 自由视角模式
+  let prevMouseX = 0, prevMouseY = 0;
+  let lon = 0, lat = 0;
+  let onPointerDownLon = 0;
+  let onPointerDownLat = 0;
+  let onPointerDownX = 0;
+  let onPointerDownY = 0;
+
+  // 按任意键切换自由视角模式
+  document.addEventListener("keydown", function(event){
+    if (event.target.closest("#controls")) return;
+    freeLook = !freeLook;
+    document.body.style.cursor = freeLook ? "crosshair" : "default";
+  });
+
+  document.addEventListener("mousedown", function(event){
+    if (event.target.closest("#controls")) return;
+    if (freeLook) return;  // 自由视角模式下不需要按住
+    isUserInteracting = true;
+    onPointerDownX = event.clientX;
+    onPointerDownY = event.clientY;
+    onPointerDownLon = lon;
+    onPointerDownLat = lat;
+  });
+
+  document.addEventListener("mousemove", function(event){
+    if (freeLook) {
+      // 自由视角：鼠标移动直接转视角
+      let dx = event.clientX - prevMouseX;
+      let dy = event.clientY - prevMouseY;
+      lon -= dx * 0.075;
+      lat += dy * 0.075;
+    } else if (isUserInteracting) {
+      lon = (onPointerDownX - event.clientX) * 0.05 + onPointerDownLon;
+      lat = (event.clientY - onPointerDownY) * 0.05 + onPointerDownLat;
+    }
+    prevMouseX = event.clientX;
+    prevMouseY = event.clientY;
+  });
+
+  document.addEventListener("mouseup", function(){
+    isUserInteracting = false;
+  });
+
+  // ===== 滚轮缩放 FOV =====
+  let fovTip = document.getElementById("fovTip");
+  let fovTimer = null;
+  let defaultFov = 75;
+
+  function showFov() {
+    fovTip.textContent = "FOV: " + Math.round(camera.fov) + "\u00B0";
+    fovTip.classList.add("show");
+    clearTimeout(fovTimer);
+    fovTimer = setTimeout(function(){ fovTip.classList.remove("show"); }, 2000);
+  }
+
+  document.addEventListener("wheel", function(event){
+    if (event.target.closest("#controls")) return;
+    event.preventDefault();
+    camera.fov += event.deltaY > 0 ? 5 : -5;
+    camera.fov = Math.max(30, Math.min(120, camera.fov));
+    camera.updateProjectionMatrix();
+    showFov();
+  }, { passive: false });
+
+  // 鼠标中键重置 FOV
+  document.addEventListener("mousedown", function(event){
+    if (event.button !== 1) return;
+    event.preventDefault();
+    camera.fov = defaultFov;
+    camera.updateProjectionMatrix();
+    showFov();
+  });
+
+  function animate(){
+    requestAnimationFrame(animate);
+
+    lat = Math.max(-85, Math.min(85, lat));
+    let phi = THREE.MathUtils.degToRad(90 - lat);
+    let theta = THREE.MathUtils.degToRad(lon);
+
+    camera.target = new THREE.Vector3();
+    camera.target.x = 500 * Math.sin(phi) * Math.cos(theta);
+    camera.target.y = 500 * Math.cos(phi);
+    camera.target.z = 500 * Math.sin(phi) * Math.sin(theta);
+
+    camera.lookAt(camera.target);
+
+    renderer.render(scene, camera);
+  }
+
+  animate();
+
+  // ===== 进度条控制 =====
+  let controlsEl = document.getElementById("controls");
+  let playBtn = document.getElementById("playBtn");
+  let timeLabel = document.getElementById("timeLabel");
+  let progressBar = document.getElementById("progressBar");
+  let progressFilled = document.getElementById("progressFilled");
+  let progressBuffer = document.getElementById("progressBuffer");
+  let muteBtn = document.getElementById("muteBtn");
+  let isSeeking = false;
+  let hideTimer = null;
+
+  function fmt(s) {
+    let m = Math.floor(s / 60);
+    let sec = Math.floor(s % 60);
+    return m + ":" + (sec < 10 ? "0" : "") + sec;
+  }
+
+  // 自动隐藏控制栏，鼠标移到底部时显示
+  function showControls() {
+    controlsEl.classList.add("show");
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(function(){ controlsEl.classList.remove("show"); }, 3000);
+  }
+  document.addEventListener("mousemove", function(e){
+    if (e.clientY > window.innerHeight - 80) showControls();
+  });
+
+  // 播放/暂停
+  playBtn.addEventListener("click", function(e){
+    e.stopPropagation();
+    if (video.paused) { video.play(); playBtn.textContent = "⏸"; }
+    else { video.pause(); playBtn.textContent = "▶"; }
+  });
+
+  // 静音切换
+  muteBtn.addEventListener("click", function(e){
+    e.stopPropagation();
+    video.muted = !video.muted;
+    muteBtn.textContent = video.muted ? "🔇" : "🔊";
+  });
+
+  // 点击/拖拽进度条跳转
+  function seekFromEvent(e) {
+    let rect = progressBar.getBoundingClientRect();
+    let ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    if (video.duration) video.currentTime = ratio * video.duration;
+  }
+
+  progressBar.addEventListener("mousedown", function(e){
+    e.stopPropagation();
+    isSeeking = true;
+    seekFromEvent(e);
+  });
+  document.addEventListener("mousemove", function(e){
+    if (isSeeking) { e.stopPropagation(); seekFromEvent(e); }
+  });
+  document.addEventListener("mouseup", function(){
+    isSeeking = false;
+  });
+
+  // 阻止控制栏上的鼠标事件影响球体旋转
+  controlsEl.addEventListener("mousedown", function(e){ e.stopPropagation(); });
+
+  // 更新进度条（在 animate 中已有 RAF，这里用 timeupdate 更高效）
+  video.addEventListener("timeupdate", function(){
+    if (!video.duration) return;
+    progressFilled.style.width = (video.currentTime / video.duration * 100) + "%";
+    timeLabel.textContent = fmt(video.currentTime) + " / " + fmt(video.duration);
+  });
+
+  // 缓冲进度
+  video.addEventListener("progress", function(){
+    if (video.buffered.length > 0 && video.duration) {
+      let end = video.buffered.end(video.buffered.length - 1);
+      progressBuffer.style.width = (end / video.duration * 100) + "%";
+    }
+  });
+
+</script>
+</body>
+</html>
